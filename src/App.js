@@ -1,4 +1,15 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
+
+const AFFIRMATIONS = [
+  { emoji: "🔥", text: "You absolute beast. That's a wrap!" },
+  { emoji: "💅", text: "Workout girlie behavior. Iconic." },
+  { emoji: "✨", text: "She ate and left no crumbs." },
+  { emoji: "👑", text: "That's a whole queen behavior right there." },
+  { emoji: "🏆", text: "Another one down. You're unstoppable." },
+  { emoji: "💪", text: "Your future self is literally obsessed with you." },
+  { emoji: "🌟", text: "That workout? Cooked. You? Thriving." },
+  { emoji: "🎉", text: "Done and DONE. Go hydrate, legend." },
+];
 
 const WEEK = [
   {
@@ -116,14 +127,100 @@ const WEEK = [
   },
 ];
 
+// ── Confetti ─────────────────────────────────────────────────────────────────
+function Confetti({ active }) {
+  const canvasRef = useRef(null);
+  const pieces = useRef([]);
+  const raf = useRef(null);
+
+  useEffect(() => {
+    if (!active) return;
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const ctx = canvas.getContext("2d");
+    canvas.width = window.innerWidth;
+    canvas.height = window.innerHeight;
+    const colors = ["#a855f7","#10b981","#3b82f6","#f59e0b","#f97316","#ec4899","#06b6d4"];
+    pieces.current = Array.from({ length: 120 }, () => ({
+      x: Math.random() * canvas.width,
+      y: -10 - Math.random() * 100,
+      w: 6 + Math.random() * 8,
+      h: 10 + Math.random() * 6,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      vx: (Math.random() - 0.5) * 3,
+      vy: 2 + Math.random() * 4,
+      rot: Math.random() * 360,
+      vr: (Math.random() - 0.5) * 6,
+    }));
+    const draw = () => {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      pieces.current.forEach(p => {
+        p.x += p.vx; p.y += p.vy; p.rot += p.vr;
+        ctx.save();
+        ctx.translate(p.x, p.y);
+        ctx.rotate((p.rot * Math.PI) / 180);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.w / 2, -p.h / 2, p.w, p.h);
+        ctx.restore();
+      });
+      pieces.current = pieces.current.filter(p => p.y < canvas.height + 20);
+      if (pieces.current.length > 0) raf.current = requestAnimationFrame(draw);
+    };
+    raf.current = requestAnimationFrame(draw);
+    return () => { cancelAnimationFrame(raf.current); ctx.clearRect(0, 0, canvas.width, canvas.height); };
+  }, [active]);
+
+  if (!active) return null;
+  return <canvas ref={canvasRef} style={{ position: "fixed", inset: 0, pointerEvents: "none", zIndex: 999 }} />;
+}
+
+// ── Get week number ───────────────────────────────────────────────────────────
+function getWeekKey() {
+  const now = new Date();
+  const start = new Date(now.getFullYear(), 0, 1);
+  const week = Math.ceil(((now - start) / 86400000 + start.getDay() + 1) / 7);
+  return `${now.getFullYear()}-W${week}`;
+}
+
 export default function App() {
   const todayIndex = new Date().getDay();
   const dayMap = { 1: 0, 2: 1, 3: 2, 4: 3, 5: 4, 6: 5, 0: 6 };
   const [selectedDay, setSelectedDay] = useState(dayMap[todayIndex] ?? 0);
   const [openExercise, setOpenExercise] = useState(null);
-  const [completed, setCompleted] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("trainingCompleted") || "{}"); } catch { return {}; }
+  const [showCelebration, setShowCelebration] = useState(false);
+  const [confetti, setConfetti] = useState(false);
+  const [affirmation] = useState(() => AFFIRMATIONS[Math.floor(Math.random() * AFFIRMATIONS.length)]);
+  const [streak, setStreak] = useState(() => {
+    try { return parseInt(localStorage.getItem("workoutStreak") || "0"); } catch { return 0; }
   });
+
+  const [completed, setCompleted] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("trainingCompleted") || "{}");
+      const savedWeek = localStorage.getItem("trainingWeek");
+      const currentWeek = getWeekKey();
+      if (savedWeek !== currentWeek) {
+        // New week — check if last week was fully completed for streak
+        localStorage.setItem("trainingWeek", currentWeek);
+        return {};
+      }
+      return saved;
+    } catch { return {}; }
+  });
+
+  // Auto-reset on Sunday night (day 0) at midnight
+  useEffect(() => {
+    const checkReset = () => {
+      const currentWeek = getWeekKey();
+      const savedWeek = localStorage.getItem("trainingWeek");
+      if (savedWeek !== currentWeek) {
+        localStorage.setItem("trainingWeek", currentWeek);
+        setCompleted({});
+      }
+    };
+    const interval = setInterval(checkReset, 60000);
+    return () => clearInterval(interval);
+  }, []);
 
   useEffect(() => {
     try { localStorage.setItem("trainingCompleted", JSON.stringify(completed)); } catch {}
@@ -134,33 +231,94 @@ export default function App() {
   const doneCount = allExercises.filter(ex => completed[ex.id]).length;
   const progress = allExercises.length > 0 ? doneCount / allExercises.length : 0;
   const tagColor = day.tagColor || "#6b7280";
+  const isDayComplete = allExercises.length > 0 && doneCount === allExercises.length;
 
   const toggleComplete = (e, id) => {
     e.stopPropagation();
-    setCompleted(prev => ({ ...prev, [id]: !prev[id] }));
+    const newCompleted = { ...completed, [id]: !completed[id] };
+    setCompleted(newCompleted);
+
+    // Check if day just became complete
+    const dayExIds = allExercises.map(ex => ex.id);
+    const nowDone = dayExIds.every(eid => eid === id ? !completed[id] : newCompleted[eid]);
+    if (nowDone && !completed[id]) {
+      setTimeout(() => {
+        setConfetti(true);
+        setShowCelebration(true);
+        setTimeout(() => setConfetti(false), 3500);
+      }, 300);
+    }
   };
 
   return (
-    <div style={{
-      minHeight: "100vh",
-      background: "#080810",
-      fontFamily: "'DM Sans', 'Segoe UI', sans-serif",
-      paddingBottom: "60px",
-      maxWidth: "480px",
-      margin: "0 auto",
-    }}>
+    <div style={{ minHeight: "100vh", background: "#080810", fontFamily: "'DM Sans', 'Segoe UI', sans-serif", paddingBottom: "60px", maxWidth: "480px", margin: "0 auto" }}>
+
+      <Confetti active={confetti} />
+
+      {/* Celebration overlay */}
+      {showCelebration && (
+        <div style={{
+          position: "fixed", inset: 0, zIndex: 1000,
+          background: "rgba(8,8,16,0.92)",
+          display: "flex", flexDirection: "column", alignItems: "center", justifyContent: "center",
+          padding: "32px",
+        }}>
+          <div style={{ fontSize: "72px", marginBottom: "20px", animation: "bounce 0.6s ease" }}>{affirmation.emoji}</div>
+          <h2 style={{ color: "#f9fafb", fontSize: "28px", fontWeight: "800", textAlign: "center", margin: "0 0 12px", letterSpacing: "-0.02em" }}>
+            Day Complete!
+          </h2>
+          <p style={{ color: "#9ca3af", fontSize: "18px", textAlign: "center", margin: "0 0 32px", lineHeight: "1.5" }}>
+            {affirmation.text}
+          </p>
+          {streak > 0 && (
+            <div style={{ background: "#1f2937", borderRadius: "12px", padding: "12px 20px", marginBottom: "24px", display: "flex", alignItems: "center", gap: "8px" }}>
+              <span style={{ fontSize: "20px" }}>🔥</span>
+              <span style={{ color: "#f59e0b", fontWeight: "700", fontSize: "15px" }}>{streak} week streak!</span>
+            </div>
+          )}
+          <button
+            onClick={() => setShowCelebration(false)}
+            style={{
+              background: tagColor, color: "#fff", border: "none",
+              borderRadius: "14px", padding: "14px 32px",
+              fontSize: "15px", fontWeight: "700", cursor: "pointer",
+              marginBottom: "12px", width: "100%", maxWidth: "280px",
+            }}
+          >
+            Let's go! 💪
+          </button>
+          <button
+            onClick={() => {
+              setShowCelebration(false);
+              // Uncheck the last exercise to undo
+              const lastId = allExercises[allExercises.length - 1].id;
+              setCompleted(prev => ({ ...prev, [lastId]: false }));
+            }}
+            style={{
+              background: "transparent", color: "#4b5563", border: "1px solid #1f2937",
+              borderRadius: "14px", padding: "12px 32px",
+              fontSize: "13px", cursor: "pointer", width: "100%", maxWidth: "280px",
+            }}
+          >
+            ← Oops, undo last check
+          </button>
+        </div>
+      )}
+
       {/* Header */}
-      <div style={{
-        padding: "52px 20px 20px",
-        background: "linear-gradient(180deg, #0f0f1a 0%, #080810 100%)",
-        borderBottom: "1px solid #ffffff08",
-      }}>
-        <p style={{ margin: "0 0 2px", fontSize: "11px", letterSpacing: "0.2em", color: "#4b5563", textTransform: "uppercase" }}>
-          Half Marathon Training
-        </p>
-        <h1 style={{ margin: 0, fontSize: "26px", fontWeight: "800", color: "#f9fafb", letterSpacing: "-0.03em" }}>
-          Weekly Plan
-        </h1>
+      <div style={{ padding: "52px 20px 20px", background: "linear-gradient(180deg, #0f0f1a 0%, #080810 100%)", borderBottom: "1px solid #ffffff08" }}>
+        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+          <div>
+            <p style={{ margin: "0 0 2px", fontSize: "11px", letterSpacing: "0.2em", color: "#4b5563", textTransform: "uppercase" }}>Half Marathon Training</p>
+            <h1 style={{ margin: 0, fontSize: "26px", fontWeight: "800", color: "#f9fafb", letterSpacing: "-0.03em" }}>Weekly Plan</h1>
+          </div>
+          {streak > 0 && (
+            <div style={{ display: "flex", alignItems: "center", gap: "5px", background: "#1f2937", borderRadius: "10px", padding: "6px 10px" }}>
+              <span style={{ fontSize: "14px" }}>🔥</span>
+              <span style={{ fontSize: "12px", color: "#f59e0b", fontWeight: "700" }}>{streak}w</span>
+            </div>
+          )}
+        </div>
       </div>
 
       {/* Day selector */}
@@ -173,13 +331,7 @@ export default function App() {
           const allDone = dayExs.length > 0 && dayDone === dayExs.length;
           return (
             <button key={d.id} onClick={() => { setSelectedDay(i); setOpenExercise(null); }}
-              style={{
-                flexShrink: 0, width: "52px", padding: "10px 0", borderRadius: "14px",
-                border: isSelected ? `1.5px solid ${d.tagColor}` : "1.5px solid #1f2937",
-                background: isSelected ? `${d.tagColor}18` : "#0f0f1a",
-                cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center",
-                gap: "4px", transition: "all 0.2s", position: "relative",
-              }}>
+              style={{ flexShrink: 0, width: "52px", padding: "10px 0", borderRadius: "14px", border: isSelected ? `1.5px solid ${d.tagColor}` : "1.5px solid #1f2937", background: isSelected ? `${d.tagColor}18` : "#0f0f1a", cursor: "pointer", display: "flex", flexDirection: "column", alignItems: "center", gap: "4px", transition: "all 0.2s", position: "relative" }}>
               {isToday && <div style={{ position: "absolute", top: "5px", right: "5px", width: "5px", height: "5px", borderRadius: "50%", background: d.tagColor }} />}
               <span style={{ fontSize: "9px", textTransform: "uppercase", letterSpacing: "0.08em", color: isSelected ? d.tagColor : "#4b5563", fontWeight: "700" }}>{d.label}</span>
               <span style={{ fontSize: "18px" }}>{d.icon}</span>
@@ -191,12 +343,7 @@ export default function App() {
       </div>
 
       {/* Day header */}
-      <div style={{
-        margin: "20px 16px 0",
-        background: `linear-gradient(135deg, ${tagColor}22 0%, #0f0f1a 70%)`,
-        border: `1px solid ${tagColor}33`, borderRadius: "18px", padding: "20px",
-        position: "relative", overflow: "hidden",
-      }}>
+      <div style={{ margin: "20px 16px 0", background: `linear-gradient(135deg, ${tagColor}22 0%, #0f0f1a 70%)`, border: `1px solid ${tagColor}33`, borderRadius: "18px", padding: "20px", position: "relative", overflow: "hidden" }}>
         <div style={{ position: "absolute", top: "-20px", right: "-20px", width: "100px", height: "100px", borderRadius: "50%", background: `${tagColor}15`, filter: "blur(30px)" }} />
         <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
           <div>
@@ -204,7 +351,7 @@ export default function App() {
             <h2 style={{ margin: "0 0 4px", fontSize: "22px", fontWeight: "800", color: "#f9fafb", letterSpacing: "-0.02em" }}>{day.tag}</h2>
             {day.duration && <p style={{ margin: 0, fontSize: "12px", color: "#6b7280" }}>{day.duration}</p>}
           </div>
-          <span style={{ fontSize: "36px" }}>{day.icon}</span>
+          <span style={{ fontSize: "36px" }}>{isDayComplete ? "✅" : day.icon}</span>
         </div>
         {day.description && <p style={{ margin: "14px 0 0", fontSize: "13px", color: "#9ca3af", lineHeight: "1.6" }}>{day.description}</p>}
         {allExercises.length > 0 && (
@@ -233,23 +380,10 @@ export default function App() {
               const isDone = completed[ex.id];
               return (
                 <div key={ex.id} onClick={() => setOpenExercise(isOpen ? null : ex.id)}
-                  style={{
-                    background: isDone ? "#0d0d16" : "#0f0f1a",
-                    border: `1px solid ${isOpen ? section.color : isDone ? "#1a1a2a" : "#1f2937"}`,
-                    borderRadius: "14px", overflow: "hidden", cursor: "pointer",
-                    transition: "all 0.2s", opacity: isDone ? 0.5 : 1,
-                    boxShadow: isOpen ? `0 0 16px ${section.color}22` : "none",
-                  }}>
+                  style={{ background: isDone ? "#0d0d16" : "#0f0f1a", border: `1px solid ${isOpen ? section.color : isDone ? "#1a1a2a" : "#1f2937"}`, borderRadius: "14px", overflow: "hidden", cursor: "pointer", transition: "all 0.2s", opacity: isDone ? 0.5 : 1, boxShadow: isOpen ? `0 0 16px ${section.color}22` : "none" }}>
                   <div style={{ display: "flex", alignItems: "center", padding: "14px", gap: "12px" }}>
                     <button onClick={e => toggleComplete(e, ex.id)}
-                      style={{
-                        width: "28px", height: "28px", borderRadius: "50%", flexShrink: 0,
-                        border: `2px solid ${isDone ? section.color : "#374151"}`,
-                        background: isDone ? section.color : "transparent",
-                        color: isDone ? "#fff" : "transparent",
-                        fontSize: "13px", cursor: "pointer",
-                        display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s",
-                      }}>✓</button>
+                      style={{ width: "28px", height: "28px", borderRadius: "50%", flexShrink: 0, border: `2px solid ${isDone ? section.color : "#374151"}`, background: isDone ? section.color : "transparent", color: isDone ? "#fff" : "transparent", fontSize: "13px", cursor: "pointer", display: "flex", alignItems: "center", justifyContent: "center", transition: "all 0.2s" }}>✓</button>
                     <div style={{ flex: 1, minWidth: 0 }}>
                       <div style={{ fontSize: "14px", fontWeight: "600", color: isDone ? "#374151" : "#e5e7eb", textDecoration: isDone ? "line-through" : "none" }}>{ex.name}</div>
                       <div style={{ fontSize: "11px", color: "#4b5563", marginTop: "2px" }}>{ex.sets} · {ex.reps} · {ex.rest} rest</div>
